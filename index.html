@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Cainna's Tracker</title>
+<meta name="apple-mobile-web-app-title" content="Cainna's Tracker">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2f4;--card:#fff;--ink:#14283a;--mute:#5b6b79;--line:#d5dde3;--in:#14794c;--out:#b83b3b;--save:#5747b8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a23;--card:#182733;--ink:#e8eef3;--mute:#9db0bf;--line:#2c4050;--in:#5fd39b;--out:#ff8d8d;--save:#b3a6ff;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 'Plus Jakarta Sans',system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:620px;margin:auto;padding:16px}
+section{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px}
+h2{font-size:16px;margin:0 0 8px}
+.big{font-size:34px;font-weight:800;margin:0}
+.row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid var(--line)}
+input,select,button{font:inherit;font-size:16px;width:100%;padding:10px;margin-top:8px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{background:var(--ink);color:var(--card);font-weight:600}
+button.s{width:auto;background:none;color:var(--mute);padding:4px 10px;margin:0}
+label{display:flex;gap:8px;margin-top:8px}label input{width:auto;margin:0}
+small{color:var(--mute);display:block}
+.income{color:var(--in)}.expense{color:var(--out)}.saving,.release{color:var(--save)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<section id="auth" hidden>
+ <h2>Cainna's Tracker</h2>
+ <input id="email" type="email" placeholder="Email" autocomplete="email">
+ <button id="send">Kirim tautan ke email</button>
+ <small>Di aplikasi layar utama: tekan lama tautan di email, salin, lalu tempel di bawah.</small>
+ <input id="link" placeholder="Tempel tautan dari email">
+ <button id="use">Hubungkan</button>
+</section>
+<div id="app" hidden>
+ <h2>Cainna's Tracker</h2>
+ <section><small>Uang Tersedia</small><p class="big" id="avail"></p><div id="sum"></div></section>
+ <section>
+  <h2>Catat</h2>
+  <form id="f">
+   <select id="type"><option value="expense">Pengeluaran</option><option value="income">Pemasukan</option><option value="saving">Sisihkan ke Saving</option><option value="release">Keluarkan dari Saving</option><option value="transfer">Transfer antar-wallet</option><option value="adjust">Sesuaikan saldo</option></select>
+   <input id="date" type="date" required>
+   <select id="w"></select>
+   <select id="to"></select>
+   <input id="amount" inputmode="numeric" placeholder="Nominal" required>
+   <input id="fee" inputmode="numeric" placeholder="Biaya admin (jika ada)">
+   <input id="cat" list="cats" placeholder="Kategori"><datalist id="cats"></datalist>
+   <input id="note" placeholder="Catatan">
+   <button id="save">Simpan</button>
+  </form>
+ </section>
+ <section><h2>Wallet</h2><div id="wallets"></div>
+  <input id="wname" placeholder="Nama wallet baru">
+  <label><input id="wsave" type="checkbox">Wallet Saving (mis. RDN atau pocket tabungan)</label>
+  <button id="addw">Tambah wallet</button>
+  <small>Saldo awal diisi lewat “Sesuaikan saldo”.</small>
+ </section>
+ <section><div class="row"><button class="s" id="prev">Sebelumnya</button><b id="period"></b><button class="s" id="next">Berikutnya</button></div>
+  <div id="report"></div><h2>Transaksi</h2><div id="list"></div></section>
+ <button id="backup">Unduh backup</button><button id="logout">Putuskan email</button>
+</div>
+<p id="msg" role="status"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient('https://tplqwllfenkmgwduddjk.supabase.co','sb_publishable_5MKyZLHDvRaH5p3yCLRfWQ_v6IQ8dO-');
+const $=id=>document.getElementById(id);
+const rp=n=>(n<0?'−':'')+'Rp'+Math.abs(n).toLocaleString('id-ID');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const day=d=>d.toLocaleDateString('sv-SE');
+const names={income:'Pemasukan',expense:'Pengeluaran',saving:'Saving',release:'Keluar dari Saving',transfer:'Transfer',adjust:'Penyesuaian'};
+let wallets=[],txns=[],bal={},S=0,shift=0,newId=crypto.randomUUID();
+const say=t=>{$('msg').textContent=t;if(t)$('msg').scrollIntoView({block:'nearest'})};
+const total=()=>Object.values(bal).reduce((a,b)=>a+b,0);
+const isSav=id=>wallets.find(w=>w.id===id)?.is_saving;
+const savBal=()=>wallets.filter(w=>w.is_saving).reduce((a,w)=>a+bal[w.id],0);
+
+async function all(table,order){
+ let out=[];
+ for(let i=0;;i+=1000){
+  const {data,error}=await db.from(table).select('*').order(order).order('id').range(i,i+999);
+  if(error)throw error;
+  out=out.concat(data);
+  if(data.length<1000)return out;
+ }
+}
+function compute(){
+ bal={};S=0;wallets.forEach(w=>bal[w.id]=0);
+ const live=txns.filter(t=>!t.deleted_at).sort((a,b)=>a.date.localeCompare(b.date)||a.created_at.localeCompare(b.created_at));
+ for(const t of live){
+  const a=+t.amount,fee=+t.fee,w=t.wallet_id,to=t.to_wallet_id;
+  if(t.type==='saving')S+=a;
+  else if(t.type==='release')S-=a;
+  else if(t.type==='transfer'){
+   bal[w]-=a+fee;bal[to]+=a;
+   if(isSav(w))S-=fee+(isSav(to)?0:a);
+   else if(isSav(to))S=Math.max(S,savBal());
+  }else{
+   const d=t.type==='expense'?-a:a;
+   bal[w]+=d;if(isSav(w))S+=d;
+  }
+ }
+ return live;
+}
+function range(){
+ const n=new Date(),m=n.getMonth()-(n.getDate()<28?1:0)+shift,y=n.getFullYear();
+ return[day(new Date(y,m,28)),day(new Date(y,m+1,27))];
+}
+function render(){
+ const live=compute(),[from,end]=range(),per=live.filter(t=>t.date>=from&&t.date<=end);
+ let inc=0,exp=0,sav=0;const cat={};
+ for(const t of per){
+  const a=+t.amount;
+  if(t.type==='income')inc+=a;
+  if(t.type==='saving')sav+=a;
+  if(t.type==='release')sav-=a;
+  const e=t.type==='expense'?a:+t.fee;
+  if(e){exp+=e;const k=t.type==='transfer'?'Biaya admin':t.category||'Tanpa kategori';cat[k]=(cat[k]||0)+e}
+ }
+ const row=(l,v,c='')=>`<div class="row"><span>${l}</span><b class="${c}">${v}</b></div>`;
+ $('avail').textContent=rp(total()-S);
+ $('sum').innerHTML=row('Total kas (Net Worth Fase 1)',rp(total()))+row('Akumulasi Saving',rp(S),'saving');
+ $('period').textContent=from.slice(5)+' s.d. '+end.slice(5)+' / '+end.slice(0,4);
+ $('report').innerHTML=row('Pemasukan',rp(inc),'income')+row('Pengeluaran',rp(exp),'expense')+row('Disisihkan (manual)',rp(sav),'saving')+Object.entries(cat).sort((a,b)=>b[1]-a[1]).map(([k,v])=>row('<small>'+esc(k)+'</small>',rp(v))).join('');
+ $('wallets').innerHTML=wallets.map(w=>row(esc(w.name)+(w.is_saving?' <span class="saving">(Saving)</span>':''),rp(bal[w.id]))).join('');
+ const wn=id=>esc(wallets.find(w=>w.id===id)?.name||'');
+ $('list').innerHTML=per.slice().reverse().map(t=>`<div class="row"><span>${esc(t.category||names[t.type])}<small>${t.date} · ${names[t.type]} ${wn(t.wallet_id)}${t.to_wallet_id?' ke '+wn(t.to_wallet_id):''} ${esc(t.note)}</small></span><span><b class="${t.type}">${rp(['expense','saving'].includes(t.type)?-t.amount:+t.amount)}</b><button class="s" data-del="${t.id}">Hapus</button></span></div>`).join('')||'<small>Belum ada transaksi di periode ini.</small>';
+ $('cats').innerHTML=[...new Set(txns.map(t=>t.category).filter(Boolean))].map(c=>`<option value="${esc(c)}">`).join('');
+ for(const id of['w','to']){
+  const old=$(id).value;
+  $(id).innerHTML=wallets.map(w=>`<option value="${w.id}">${id==='to'?'Ke ':''}${esc(w.name)}</option>`).join('');
+  if(old)$(id).value=old;
+ }
+ fields();
+}
+function fields(){
+ const t=$('type').value;
+ $('w').hidden=t==='saving'||t==='release';
+ $('to').hidden=$('fee').hidden=t!=='transfer';
+ $('cat').hidden=!['income','expense'].includes(t);
+ $('amount').placeholder=t==='adjust'?'Saldo sebenarnya sekarang':'Nominal';
+}
+async function load(){
+ try{[wallets,txns]=await Promise.all([all('wallets','created_at'),all('txns','created_at')]);render()}
+ catch(e){say('Gagal memuat: '+e.message)}
+}
+$('type').onchange=fields;
+$('f').onsubmit=async e=>{
+ e.preventDefault();say('');
+ const type=$('type').value,num=v=>+v.replace(/\D/g,''),noW=type==='saving'||type==='release';
+ let amount=num($('amount').value);const fee=type==='transfer'?num($('fee').value):0,w=noW?null:$('w').value;
+ if(!noW&&!w)return say('Tambahkan wallet dulu.');
+ if(type==='adjust'){amount-=bal[w];if(!amount)return say('Saldo sudah sama.')}
+ else if(!amount)return say('Isi nominal.');
+ if(type==='transfer'&&w===$('to').value)return say('Pilih dua wallet berbeda.');
+ if(type==='release'&&amount>S-savBal())return say('Saving di wallet biasa hanya '+rp(S-savBal())+'. Untuk uang di wallet Saving, pakai Transfer.');
+ if((type==='saving'||(type==='expense'&&!isSav(w)))&&total()-S-amount<0&&!confirm('Uang Tersedia akan minus. Tetap simpan?'))return;
+ $('save').disabled=true;
+ const {error}=await db.from('txns').insert({id:newId,type,amount,fee,date:$('date').value,wallet_id:w,to_wallet_id:type==='transfer'?$('to').value:null,category:['income','expense'].includes(type)?$('cat').value.trim():null,note:$('note').value.trim()});
+ $('save').disabled=false;
+ if(error&&error.code!=='23505')return say('Gagal menyimpan: '+error.message);
+ newId=crypto.randomUUID();
+ ['amount','fee','cat','note'].forEach(i=>$(i).value='');
+ say('Tersimpan.');load();
+};
+$('list').onclick=async e=>{
+ const id=e.target.dataset.del;
+ if(!id||!confirm('Hapus transaksi ini?'))return;
+ const {error}=await db.from('txns').update({deleted_at:new Date().toISOString()}).eq('id',id);
+ error?say(error.message):load();
+};
+$('addw').onclick=async()=>{
+ const name=$('wname').value.trim();if(!name)return;
+ const {error}=await db.from('wallets').insert({name,is_saving:$('wsave').checked});
+ if(error)return say(error.message);
+ $('wname').value='';$('wsave').checked=false;load();
+};
+$('prev').onclick=()=>{shift--;render()};
+$('next').onclick=()=>{shift++;render()};
+$('backup').onclick=async()=>{
+ try{
+  const blob=new Blob([JSON.stringify({wallets,txns,log:await all('activity_log','at')})],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='backup-keuangan-'+day(new Date())+'.json';a.click();
+ }catch(e){say(e.message)}
+};
+$('send').onclick=async()=>{
+ const email=$('email').value.trim();if(!email)return say('Isi email dulu.');
+ const {error}=await db.auth.signInWithOtp({email,options:{emailRedirectTo:location.href.split(/[?#]/)[0]}});
+ say(error?error.message:'Tautan terkirim. Cek email.');
+};
+$('use').onclick=async()=>{
+ let u;try{u=new URL($('link').value.trim())}catch(e){return say('Tempel tautan lengkap dari email.')}
+ const {error}=await db.auth.verifyOtp({token_hash:u.searchParams.get('token'),type:u.searchParams.get('type')});
+ $('link').value='';say(error?error.message:'');
+};
+$('logout').onclick=()=>db.auth.signOut();
+let who;
+db.auth.onAuthStateChange((_,s)=>{
+ const id=s?.user.id||null;
+ if(id===who)return;who=id;
+ $('auth').hidden=!!id;$('app').hidden=!id;
+ if(id)setTimeout(load);
+});
+$('date').value=day(new Date());
+</script>
+</body>
+</html>
